@@ -1,7 +1,9 @@
+# Modified for the GS1200 v3 HTTPS fork on 2026-12-03. See CHANGELOG.md.
 import re
 import math
 import logging
 import asyncio
+import ssl
 
 from random import random
 from datetime import timedelta
@@ -75,14 +77,13 @@ FORWARD_PLATFORMS = (
 )
 
 async def async_unload_entry(hass, entry):
-    for platform in FORWARD_PLATFORMS:
-        hass.add_job(
-            hass.config_entries.async_forward_entry_unload(entry, platform)
-        )
-    coordinator = hass.data[KEY_POESWITCH][entry.entry_id]
-    await coordinator.logout()
-    coordinator.cancel()
-    return True
+    unloaded = await hass.config_entries.async_unload_platforms(entry, FORWARD_PLATFORMS)
+    if unloaded:
+        coordinator = hass.data[KEY_POESWITCH].pop(entry.entry_id)
+        await coordinator.logout()
+        coordinator.cancel()
+        await coordinator._client.close()
+    return unloaded
 
 async def async_setup_entry(hass, entry):
     host = entry.data.get(CONF_HOST)
@@ -95,7 +96,8 @@ async def async_setup_entry(hass, entry):
     interval = entry.data.get(CONF_SCAN_INTERVAL)
 
     _LOGGER.debug(f"Using {interval}s update interval on {name}")
-    coordinator = ZyxelCoordinator(hass, name, host, password, interval)
+    from .v3 import ZyxelV3Coordinator
+    coordinator = ZyxelV3Coordinator(hass, name, host, password, interval)
 
     async def on_hass_stop(event):
         """Close connection when hass stops."""
@@ -103,10 +105,18 @@ async def async_setup_entry(hass, entry):
             await coordinator.logout()
         except:
             pass
+        finally:
+            await coordinator._client.close()
 
     coordinator.cancel = hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, on_hass_stop)
 
-    await coordinator.async_config_entry_first_refresh()
+    try:
+        await coordinator.async_config_entry_first_refresh()
+    except Exception:
+        coordinator.cancel()
+        await coordinator.logout()
+        await coordinator._client.close()
+        raise
 
     dev_reg = dr.async_get(hass)
 
@@ -122,7 +132,7 @@ async def async_setup_entry(hass, entry):
                 sw_version=coordinator.device_info['sw_version']
             )
     hass.data.setdefault(KEY_POESWITCH, {})[entry.entry_id] = coordinator
-    hass.async_create_task(hass.config_entries.async_forward_entry_setups(entry, FORWARD_PLATFORMS))
+    await hass.config_entries.async_forward_entry_setups(entry, FORWARD_PLATFORMS)
 
     return True
 
@@ -169,9 +179,13 @@ class ZyxelCoordinator(DataUpdateCoordinator):
         )
 
         self.ports = {}
+        self._ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        self._ssl_context.check_hostname = False
+        self._ssl_context.verify_mode = ssl.CERT_NONE
+        self._ssl_context.set_ciphers('AES128-GCM-SHA256')
         self.device_info = {}
         self.led_eco_state = STATE_OFF
-        self._client = async_create_clientsession(hass, cookie_jar=aiohttp.CookieJar(unsafe=True))
+        self._client = aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True, quote_cookie=False), connector=aiohttp.TCPConnector(force_close=True))
 
         _LOGGER.info(f"Created coordinator with name: {name}")
         self.name = name
@@ -182,7 +196,7 @@ class ZyxelCoordinator(DataUpdateCoordinator):
         if not await self._login():
             return False
 
-        ok, text = await self.execute(METHOD_GET, f"http://{self.host}/system_data.js")
+        ok, text = await self.execute(METHOD_GET, f"https://{self.host}:443/system_data.js")
         if not ok:
             return False
 
@@ -285,9 +299,9 @@ class ZyxelCoordinator(DataUpdateCoordinator):
                     await asyncio.sleep(2)
 
                 if method == METHOD_GET:
-                    resp = await self._client.get(url, timeout=5)
+                    resp = await self._client.get(url, timeout=5, ssl=self._ssl_context)
                 else:
-                    resp = await self._client.post(url, data=data, timeout=5)
+                    resp = await self._client.post(url, data=data, timeout=5, ssl=self._ssl_context)
 
                 _LOGGER.debug(f"{method} {url} returned status code: {resp.status}")
                 if not resp.ok:
@@ -308,7 +322,7 @@ class ZyxelCoordinator(DataUpdateCoordinator):
 
     async def logout(self):
         _LOGGER.info("Logging out")
-        await self.execute(METHOD_GET, f"http://{self.host}/logout.html")
+        await self.execute(METHOD_GET, f"https://{self.host}:443/logout.html")
 
     def _have_login_cookie(self):
         if 'token' in [c.key for c in self._client.cookie_jar]:
@@ -331,7 +345,7 @@ class ZyxelCoordinator(DataUpdateCoordinator):
             "password": encode(self._password),
         }
 
-        ok, text = await self.execute(METHOD_POST, f"http://{self.host}/login.cgi", data=login_data)
+        ok, text = await self.execute(METHOD_POST, f"https://{self.host}:443/login.cgi", data=login_data)
         if not ok:
             _LOGGER.debug("Login failed")
             return False
@@ -353,7 +367,7 @@ class ZyxelCoordinator(DataUpdateCoordinator):
             return False
 
         if self.device_info.get("sys_led_state", STATE_OFF) != self.led_eco_state:
-            ok, _ = await self.execute(METHOD_POST, f"http://{self.host}/led_cfg.cgi", {"led_state_f": 0 if self.led_eco_state == STATE_OFF else 1})
+            ok, _ = await self.execute(METHOD_POST, f"https://{self.host}:443/led_cfg.cgi", {"led_state_f": 0 if self.led_eco_state == STATE_OFF else 1})
             if not ok:
                 _LOGGER.warning("Failed to change LED ECO state")
                 return False
@@ -382,7 +396,7 @@ class ZyxelCoordinator(DataUpdateCoordinator):
             _LOGGER.error(f"Unknown model: {self.device_info['model']}")
             return False
 
-        ok, _ = await self.execute(METHOD_POST, f"http://{self.host}/port_state_set.cgi", data=data)
+        ok, _ = await self.execute(METHOD_POST, f"https://{self.host}:443/port_state_set.cgi", data=data)
         if not ok:
             _LOGGER.warning("Failed to change port state")
             return False
@@ -403,7 +417,7 @@ class ZyxelCoordinator(DataUpdateCoordinator):
         if not await self._login():
             return False
 
-        ok, text = await self.execute(METHOD_GET, f"http://{self.host}/link_data.js")
+        ok, text = await self.execute(METHOD_GET, f"https://{self.host}:443/link_data.js")
         if not ok:
             return False
 
@@ -438,7 +452,7 @@ class ZyxelCoordinator(DataUpdateCoordinator):
         if not await self._login():
             return False
 
-        ok, text = await self.execute(METHOD_GET, f"http://{self.host}/port_state_data.js")
+        ok, text = await self.execute(METHOD_GET, f"https://{self.host}:443/port_state_data.js")
         if not ok:
             return False
 
@@ -460,7 +474,7 @@ class ZyxelCoordinator(DataUpdateCoordinator):
         if not await self._login():
             return False
 
-        ok, text = await self.execute(METHOD_GET, f"http://{self.host}/poe_data.js")
+        ok, text = await self.execute(METHOD_GET, f"https://{self.host}:443/poe_data.js")
         if not ok:
             return False
 

@@ -1,4 +1,4 @@
 {
-    "name": "ZyXEL Power-over-Ethernet",
-    "render_readme": true
+  "name": "Zyxel GS1200 v3 PoE",
+  "render_readme": true
 }

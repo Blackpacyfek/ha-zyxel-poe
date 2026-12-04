@@ -1,15 +1,15 @@
 {
-  "domain": "zyxel_switch_poe",
-  "name": "ZyXEL POE",
   "codeowners": [
-    "@firepinn"
+    "@Blackpacyfek"
   ],
   "config_flow": true,
   "dependencies": [],
-  "documentation": "https://github.com/firepinn/ha-zyxel-poe",
+  "documentation": "https://github.com/Blackpacyfek/ha-zyxel-poe",
+  "domain": "zyxel_switch_poe",
   "integration_type": "hub",
   "iot_class": "local_polling",
-  "issue_tracker": "https://github.comfirepinn/ha-zyxel-poe/issues",
+  "issue_tracker": "https://github.com/Blackpacyfek/ha-zyxel-poe/issues",
+  "name": "Zyxel GS1200 v3 PoE",
   "requirements": [],
-  "version": "v0.5"
+  "version": "0.5.1"
 }

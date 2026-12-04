@@ -1,3 +1,4 @@
+# Modified for the GS1200 v3 HTTPS fork on 2026-12-03. See CHANGELOG.md.
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.components.binary_sensor import BinarySensorEntity
 from homeassistant.helpers.device_registry import DeviceInfo

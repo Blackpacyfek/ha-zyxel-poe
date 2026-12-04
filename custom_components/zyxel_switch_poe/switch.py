@@ -1,3 +1,4 @@
+# Modified for the GS1200 v3 HTTPS fork on 2026-12-03. See CHANGELOG.md.
 import logging
 
 from homeassistant.core import callback
@@ -16,7 +17,8 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
     entities = []
     for port_idx, _ in enumerate(coordinator.poe_ports()):
         entities.append(PoePowerSwitchEntity(coordinator, port_idx))
-    entities.append(LedEcoSwitch(coordinator))
+    if getattr(coordinator, 'supports_led_eco', True):
+        entities.append(LedEcoSwitch(coordinator))
     _LOGGER.debug(f'Configuring {len(entities)} switches')
     async_add_entities(entities, update_before_add=False)
 
